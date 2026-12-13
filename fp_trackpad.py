@@ -3,9 +3,11 @@
 
 Slide a finger over the sensor to move the pointer.
 Tap = click, tap then hold = drag, quick double tap = double click.
-Run with sudo. Stop with Ctrl+C.
+Works on Linux (run with sudo) and Windows (reader on the WinUSB driver).
+Stop with Ctrl+C.
 """
 import argparse
+import importlib
 import math
 import os
 import struct
@@ -13,16 +15,204 @@ import sys
 import threading
 import time
 
+WINDOWS = sys.platform == "win32"
+
 try:
     import numpy as np
-    from evdev import UInput, ecodes as e
+    if WINDOWS:
+        # pyusb looks for libusb-1.0.dll on PATH; libusb-package ships one.
+        import libusb_package
+        os.environ["PATH"] = (
+            os.path.dirname(libusb_package.get_library_path())
+            + os.pathsep + os.environ["PATH"]
+        )
+    else:
+        from evdev import UInput, ecodes as e
     from validitysensor import init
-    from validitysensor.sensor import sensor, CaptureMode
+    from validitysensor.sensor import sensor, CaptureMode, factory_reset
+    from validitysensor.sensor import RebootException
     from validitysensor.tls import tls
     from validitysensor.usb import usb
     from validitysensor.util import assert_status
 except ImportError as ex:
     sys.exit(f"Missing {ex.name}. See the install steps in the README.")
+
+
+class LinuxPointer:
+    """Virtual mouse through /dev/uinput."""
+
+    def __init__(self):
+        cap = {
+            e.EV_REL: [e.REL_X, e.REL_Y],
+            e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
+        }
+        self.ui = UInput(cap, name="Fingerprint Trackpad")
+
+    def move(self, dx, dy):
+        self.ui.write(e.EV_REL, e.REL_X, dx)
+        self.ui.write(e.EV_REL, e.REL_Y, dy)
+        self.ui.syn()
+
+    def button(self, down):
+        self.ui.write(e.EV_KEY, e.BTN_LEFT, 1 if down else 0)
+        self.ui.syn()
+
+    def close(self):
+        self.ui.close()
+
+
+class WindowsPointer:
+    """Mouse events through the Win32 SendInput call."""
+
+    MOVE, LEFTDOWN, LEFTUP = 0x0001, 0x0002, 0x0004
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", w.LONG), ("dy", w.LONG), ("mouseData", w.DWORD),
+                ("dwFlags", w.DWORD), ("time", w.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", w.DWORD), ("mi", MOUSEINPUT)]
+
+        self._ctypes = ctypes
+        self._MOUSEINPUT = MOUSEINPUT
+        self._INPUT = INPUT
+        self._send = ctypes.windll.user32.SendInput
+        self._send.argtypes = [w.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+        self._send.restype = w.UINT
+
+    def _event(self, flags, dx=0, dy=0):
+        inp = self._INPUT(0, self._MOUSEINPUT(dx, dy, 0, flags, 0, 0))
+        self._send(1, self._ctypes.byref(inp), self._ctypes.sizeof(inp))
+
+    def move(self, dx, dy):
+        self._event(self.MOVE, dx, dy)
+
+    def button(self, down):
+        self._event(self.LEFTDOWN if down else self.LEFTUP)
+
+    def close(self):
+        pass
+
+
+def smbios_product():
+    """Product name and serial from SMBIOS, the values Linux shows in
+    /sys/class/dmi/id. python-validity derives the reader's pairing key
+    from them, so matching Linux keeps one pairing for both systems."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    sig = int.from_bytes(b"RSMB", "big")
+    size = k32.GetSystemFirmwareTable(sig, 0, None, 0)
+    buf = ctypes.create_string_buffer(size)
+    k32.GetSystemFirmwareTable(sig, 0, buf, size)
+    length = struct.unpack_from("<I", buf.raw, 4)[0]
+    data = buf.raw[8:8 + length]
+    i = 0
+    while i + 4 <= len(data):
+        kind, hdr_len = data[i], data[i + 1]
+        str_start = i + hdr_len
+        str_end = data.index(b"\0\0", str_start)
+        strings = data[str_start:str_end].split(b"\0")
+        if kind == 1:
+            def field(off):
+                idx = data[i + off] if hdr_len > off else 0
+                if not idx:
+                    return ""
+                return strings[idx - 1].decode("ascii", "replace").strip()
+            return field(5), field(7)
+        if kind == 127:
+            break
+        i = str_end + 2
+    return "VirtualBox", "0"  # python-validity's own fallback
+
+
+def fetch_firmware(data_dir):
+    """Copy the reader firmware out of Lenovo's driver package, once.
+    Linux gets it from python-validity's validity-sensors-firmware."""
+    import usb.core
+    from validitysensor.firmware_tables import FIRMWARE_NAMES, FIRMWARE_URIS
+    from validitysensor.usb import SupportedDevices
+
+    dev_type = next(
+        (d for d in SupportedDevices
+         if usb.core.find(idVendor=d.value[0], idProduct=d.value[1])),
+        None,
+    )
+    if dev_type is None:
+        return  # init.open() reports the missing reader
+    name = FIRMWARE_NAMES[dev_type]
+    target = os.path.join(data_dir, name)
+    if not os.path.isfile(target):
+        print("Getting the reader firmware from Lenovo (once, about 7 MB)...")
+        extract_firmware(FIRMWARE_URIS[dev_type], name, target)
+
+
+def extract_firmware(info, name, target):
+    """Download Lenovo's driver package, check it, and pull `name` out of it
+    with the package's own extract-only mode."""
+    import hashlib
+    import pathlib
+    import shutil
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    with tempfile.TemporaryDirectory() as tmp:
+        req = urllib.request.Request(info["driver"], headers={
+            "Referer": info.get("referral", ""),
+            "User-Agent": "Mozilla/5.0",
+        })
+        with urllib.request.urlopen(req, timeout=60) as rsp:
+            blob = rsp.read()
+        if hashlib.sha512(blob).hexdigest() != info["sha512"]:
+            raise RuntimeError("the Lenovo download does not match its checksum")
+        exe = os.path.join(tmp, "driver.exe")
+        with open(exe, "wb") as f:
+            f.write(blob)
+
+        out = os.path.join(tmp, "out")
+        args = f'/VERYSILENT /SUPPRESSMSGBOXES /DIR="{out}" /EXTRACT=YES'
+        try:
+            subprocess.run(f'"{exe}" {args}', check=True)
+        except OSError as ex:
+            if getattr(ex, "winerror", None) != 740:  # 740 = needs admin
+                raise
+            ps_args = args.replace("'", "''")
+            subprocess.run([
+                "powershell", "-NoProfile", "-Command",
+                f"Start-Process -Wait -Verb RunAs -FilePath '{exe}' "
+                f"-ArgumentList '{ps_args}'",
+            ], check=True)
+
+        found = next(pathlib.Path(out).rglob(name), None)
+        if found is None:
+            raise RuntimeError(f"{name} not found in the Lenovo package")
+        shutil.copy(found, target)
+
+
+def setup_windows():
+    """Point python-validity's Linux paths and machine key at Windows ones."""
+    data_dir = os.path.join(os.environ["LOCALAPPDATA"], "fp-trackpad") + os.sep
+    os.makedirs(data_dir, exist_ok=True)
+    importlib.import_module("validitysensor.init_data_dir") \
+        .PYTHON_VALIDITY_DATA_DIR = data_dir
+    importlib.import_module("validitysensor.sensor") \
+        .calib_data_path = data_dir + "calib-data.bin"
+    importlib.import_module("validitysensor.upload_fwext") \
+        .firmware_home = data_dir
+    name, serial = smbios_product()
+    tls.set_hwkey(product_name=name, serial_number=serial)
+    try:
+        fetch_firmware(data_dir)
+    except Exception as ex:
+        # The reader keeps its firmware, so this only matters the first time.
+        print(f"Could not get the firmware ({ex}); trying without it.")
 
 
 def tukey1d(n, alpha=0.25):
@@ -93,12 +283,10 @@ def rotate_vec(dx, dy, deg):
     return dx, dy
 
 
-def send_click(ui, btn=e.BTN_LEFT):
-    ui.write(e.EV_KEY, btn, 1)
-    ui.syn()
+def send_click(pointer):
+    pointer.button(True)
     time.sleep(0.015)
-    ui.write(e.EV_KEY, btn, 0)
-    ui.syn()
+    pointer.button(False)
 
 
 def main():
@@ -128,19 +316,40 @@ def main():
                    help="turn off tap to click")
     p.add_argument("--debug", action="store_true",
                    help="print every frame")
+    p.add_argument("--factory-reset", action="store_true",
+                   help="wipe the reader's pairing and saved fingerprints, "
+                        "then exit (fixes a reader that will not open)")
     args = p.parse_args()
 
-    if os.geteuid() != 0:
+    if WINDOWS:
+        setup_windows()
+    elif os.geteuid() != 0:
         sys.exit("Run it with sudo: sudo fp-trackpad")
+
+    if args.factory_reset:
+        try:
+            usb.open()
+            factory_reset()
+        except RebootException:
+            pass
+        print("Reader reset. Run fp-trackpad again.")
+        return
 
     try:
         init.open()
     except Exception as ex:
-        sys.exit(
-            f"Could not open the fingerprint reader ({ex}).\n"
-            "Check that python-validity supports it (lsusb) and that no other\n"
-            "service holds it: sudo systemctl stop python3-validity open-fprintd"
-        )
+        if WINDOWS:
+            hint = (
+                "Check that the reader uses the WinUSB driver (Zadig, see the\n"
+                "README). If it still fails: fp-trackpad --factory-reset"
+            )
+        else:
+            hint = (
+                "Check that no other service holds it:\n"
+                "  sudo systemctl stop python3-validity open-fprintd\n"
+                "If it still fails: sudo fp-trackpad --factory-reset"
+            )
+        sys.exit(f"Could not open the fingerprint reader ({ex}).\n{hint}")
     if getattr(sensor, "hardcoded_prog", None) is None:
         sensor.open()
 
@@ -182,11 +391,7 @@ def main():
     win = np.outer(tukey1d(H, 0.25), tukey1d(W, 0.25)).astype(np.float32)
     bandpass = make_bandpass(H, W)
 
-    cap = {
-        e.EV_REL: [e.REL_X, e.REL_Y],
-        e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
-    }
-    ui = UInput(cap, name="Fingerprint Trackpad")
+    ui = WindowsPointer() if WINDOWS else LinuxPointer()
 
     lock = threading.Lock()
     pending = [0.0, 0.0]
@@ -211,9 +416,7 @@ def main():
             rem_x -= mx
             rem_y -= my
             if mx or my:
-                ui.write(e.EV_REL, e.REL_X, mx)
-                ui.write(e.EV_REL, e.REL_Y, my)
-                ui.syn()
+                ui.move(mx, my)
             time.sleep(1.0 / 120.0)
 
     t_emit = threading.Thread(target=emitter, daemon=True)
@@ -251,8 +454,7 @@ def main():
 
                 if dragging:
                     dur = now - (touch_start or now)
-                    ui.write(e.EV_KEY, e.BTN_LEFT, 0)
-                    ui.syn()
+                    ui.button(False)
                     dragging = False
                     if dur < 0.20 and total_move < TAP_MOVE:
                         time.sleep(0.015)
@@ -287,8 +489,7 @@ def main():
             if touch_start is None:
                 if not args.no_tap and pending_tap_t is not None:
                     if (now - pending_tap_t) < DRAG_WIN:
-                        ui.write(e.EV_KEY, e.BTN_LEFT, 1)
-                        ui.syn()
+                        ui.button(True)
                         dragging = True
                         pending_tap_t = None
                         if args.debug:
@@ -341,8 +542,7 @@ def main():
         print(f"\nStopped. {n_frames} frames ({fps:.1f} FPS)")
     finally:
         if dragging:
-            ui.write(e.EV_KEY, e.BTN_LEFT, 0)
-            ui.syn()
+            ui.button(False)
         stop_ev.set()
         t_emit.join(timeout=0.2)
         ui.close()

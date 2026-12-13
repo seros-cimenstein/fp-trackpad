@@ -74,7 +74,7 @@
   </header>
 
   <p>Slide a finger over the reader and the pointer moves. Tap to click.
-  It is one small Python script that runs on Linux.</p>
+  It is one small Python script that runs on Linux and Windows.</p>
 
   <ul class="gestures">
     <li><b>Move</b><span>slide across the reader</span></li>
@@ -84,13 +84,36 @@
   </ul>
 
   <h2>Does it work on my laptop?</h2>
-  <p>Run <code>lsusb</code> and look for one of these IDs:
+  <p>The reader needs one of these USB IDs:
   <code>06cb:009a</code>, <code>138a:0097</code>, <code>138a:009d</code>, <code>138a:0090</code>.
   These are the readers <a href="https://github.com/uunicorn/python-validity">python-validity</a> supports.</p>
-  <p class="note">Tested on a ThinkPad T480 (<code>06cb:009a</code>) running Arch.
-  The others use the same driver but have not been tried.</p>
+  <p>Linux: run <code>lsusb</code>. Windows: Device Manager &gt; the fingerprint reader &gt;
+  Properties &gt; Details &gt; Hardware Ids.</p>
+  <p class="note">Tested on a ThinkPad T480 (<code>06cb:009a</code>) running Arch Linux.
+  The other IDs use the same driver but have not been tried. Windows support is new:
+  its Windows-only parts were checked under Wine, not yet on a real Windows laptop
+  with the reader.</p>
+  <p class="note">The reader works as a trackpad or for fingerprint login, not both at once.</p>
 
-  <h2>Install</h2>
+  <h2>Install on Windows</h2>
+  <p>Open PowerShell (no admin needed) and paste:</p>
+  <pre><code>irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1 | iex</code></pre>
+  <p>It installs Python if missing, the packages, and an <code>fp-trackpad</code> command.
+  Then it opens <b>Zadig</b> to put the reader on the WinUSB driver:</p>
+  <ol>
+    <li>Options &gt; List All Devices</li>
+    <li>Pick the fingerprint reader (USB ID <code>06CB 009A</code> or <code>138A ...</code>)</li>
+    <li>Driver: <b>WinUSB</b></li>
+    <li>Click <b>Replace Driver</b></li>
+  </ol>
+  <p>This turns off Windows Hello fingerprint login. Then, in a new terminal:</p>
+  <pre><code>fp-trackpad</code></pre>
+  <p class="note">The first run downloads the reader firmware from Lenovo (7 MB, checksum
+  verified) and may ask for admin once to unpack it.</p>
+  <p>Start it at every login, without a window:</p>
+  <pre><code>&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1))) -Startup</code></pre>
+
+  <h2>Install on Linux</h2>
 
   <h3>1. Get the driver and two Python packages</h3>
   <p>Arch</p>
@@ -136,13 +159,20 @@ cd fp-trackpad
     <li>Each picture is compared with the one before. The ridges shifted a little:
     that shift is how far the finger moved.</li>
     <li>Unsure matches are dropped, so the pointer does not jump.</li>
-    <li>The move goes to a virtual mouse through <code>/dev/uinput</code>.</li>
+    <li>The move goes to a virtual mouse: <code>/dev/uinput</code> on Linux,
+    <code>SendInput</code> on Windows.</li>
     <li>Short touches that barely moved count as taps.</li>
   </ol>
 
   <h2>Uninstall</h2>
+  <p>Linux</p>
   <pre><code>./install.sh --uninstall
 sudo systemctl enable --now python3-validity open-fprintd</code></pre>
+  <p>Windows</p>
+  <pre><code>&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1))) -Uninstall</code></pre>
+  <p class="note">To give the reader back to Windows Hello: Device Manager &gt; the
+  fingerprint reader &gt; Uninstall device, tick "delete the driver", then
+  Action &gt; Scan for hardware changes.</p>
 
   <footer>MIT license · <a href="https://github.com/seros-cimenstein/fp-trackpad">github.com/seros-cimenstein/fp-trackpad</a></footer>
 </main>

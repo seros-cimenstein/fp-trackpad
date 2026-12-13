@@ -7,7 +7,7 @@
 Slide a finger over the reader and the pointer moves.
 Tap to click. Tap, then hold, to drag.
 
-![Python 3](https://img.shields.io/badge/Python-3-3776ab?logo=python&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-uinput-36465a?logo=linux&logoColor=white) ![MIT](https://img.shields.io/badge/license-MIT-7c9cff)
+![Python 3](https://img.shields.io/badge/Python-3-3776ab?logo=python&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-uinput-36465a?logo=linux&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?logo=windows&logoColor=white) ![MIT](https://img.shields.io/badge/license-MIT-7c9cff)
 
 **Page:** https://seros-cimenstein.github.io/fp-trackpad/
 
@@ -18,18 +18,26 @@ Tap to click. Tap, then hold, to drag.
 ## Does it work on my laptop?
 
 It needs a Synaptics/Validity reader that
-[python-validity](https://github.com/uunicorn/python-validity) supports.
-Run `lsusb` and look for one of these IDs:
+[python-validity](https://github.com/uunicorn/python-validity) supports,
+with one of these USB IDs:
 
 - `06cb:009a`
 - `138a:0097`
 - `138a:009d`
 - `138a:0090`
 
-Tested on a ThinkPad T480 (`06cb:009a`) running Arch.
-The others use the same driver but have not been tried.
+Linux: run `lsusb`.
+Windows: Device Manager > the fingerprint reader > Properties > Details > Hardware Ids.
 
-## Install
+Tested on a ThinkPad T480 (`06cb:009a`) running Arch Linux.
+The other IDs use the same driver but have not been tried.
+Windows support is new: the Windows-only parts were checked under Wine,
+but not yet on a real Windows laptop with the reader.
+
+Either way, the reader works as a trackpad **or** for fingerprint login,
+not both at once.
+
+## Install on Linux
 
 **1. Get the driver and two Python packages**
 
@@ -53,43 +61,61 @@ sudo dnf copr enable sneexy/python-validity
 sudo dnf install python3-validity python3-evdev python3-numpy
 ```
 
-**2. Free the reader**
-
-Only one program can use the reader at a time,
-so stop the fingerprint login service:
+**2. Free the reader** from the fingerprint login service:
 
 ```sh
 sudo systemctl disable --now python3-validity open-fprintd
 ```
 
-This turns off fingerprint login while the trackpad runs.
-Turn it back on any time with `enable --now`.
-
-**3. Install fp-trackpad**
+**3. Install and try it**
 
 ```sh
 git clone https://github.com/seros-cimenstein/fp-trackpad.git
 cd fp-trackpad
 ./install.sh
-```
-
-**4. Try it**
-
-```sh
 sudo fp-trackpad
 ```
 
-Keep your finger off the reader for the first second,
-while it learns what "empty" looks like.
-Press Ctrl+C to stop.
+Start it at every boot: `./install.sh --service`
 
-**Optional: start it at every boot**
+## Install on Windows
 
-```sh
-./install.sh --service
+Open PowerShell (no admin needed) and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1 | iex
+```
+
+It installs Python if missing, the Python packages, and an `fp-trackpad` command.
+Then it opens **Zadig** to switch the reader to the WinUSB driver, which is how
+Python talks to it. In Zadig:
+
+1. Options > List All Devices
+2. Pick the fingerprint reader (USB ID `06CB 009A` or `138A ...`)
+3. Driver: **WinUSB**
+4. Click **Replace Driver**
+
+This turns off Windows Hello fingerprint login (see Uninstall to undo).
+
+Then open a new terminal and run:
+
+```powershell
+fp-trackpad
+```
+
+The first run downloads the reader firmware from Lenovo (7 MB, checksum
+verified) and may ask for admin once to unpack it.
+
+Start it at every login (no window):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1))) -Startup
 ```
 
 ## Using it
+
+Keep your finger off the reader for the first second,
+while it learns what "empty" looks like. Ctrl+C stops it.
 
 - **Move:** slide a finger across the reader.
 - **Click:** a short tap.
@@ -108,7 +134,7 @@ All settings are flags. `fp-trackpad --help` lists them with their defaults.
 - `--no-tap` turn off tap to click
 - `--debug` print what the reader sees, frame by frame
 
-With the boot service, put your flags in the service:
+Linux boot service with flags:
 
 ```sh
 sudo systemctl edit fp-trackpad
@@ -129,7 +155,7 @@ flowchart LR
   you -->|"finger ridges"| fp
   calc(("fp-trackpad<br/>compares frames<br/>finds the shift"))
   fp -.->|"small images"| calc
-  pad(("Virtual mouse<br/>uinput<br/>moves and clicks"))
+  pad(("Virtual mouse<br/>uinput or SendInput<br/>moves and clicks"))
   calc -->|"move x, y"| pad
   pad -.->|"pointer moves"| you
 ```
@@ -138,24 +164,47 @@ flowchart LR
 2. Each picture is compared with the one before (phase correlation with an FFT).
    The ridges shifted by some amount: that is how far the finger moved.
 3. Shifts the match is unsure about are thrown away, so the pointer does not jump.
-4. The move is sent to a virtual mouse through `/dev/uinput`, spread over a few
-   small steps so it looks smooth.
+4. The move goes to a virtual mouse (`/dev/uinput` on Linux, `SendInput` on
+   Windows), spread over a few small steps so it looks smooth.
 5. Short touches that barely moved count as taps.
+
+On Windows, python-validity talks to the reader through libusb and WinUSB.
+fp-trackpad points its Linux-only paths at `%LOCALAPPDATA%\fp-trackpad` and reads
+the laptop model and serial from SMBIOS, the same values Linux uses. The
+reader's pairing key comes from them, so a reader paired under Linux should
+also open under Windows when dual booting (not tried yet).
 
 ## Problems
 
-- **"Could not open the fingerprint reader"**: another service still holds it
-  (step 2), or the reader needs its firmware once: `sudo validity-sensors-firmware`.
+- **"Could not open the fingerprint reader"**
+  - Linux: another service still holds it (step 2), or the reader needs its
+    firmware once: `sudo validity-sensors-firmware`.
+  - Windows: the reader is not on WinUSB yet; run Zadig again
+    (`%LOCALAPPDATA%\fp-trackpad\zadig.exe`).
+  - Still failing: `fp-trackpad --factory-reset` (with `sudo` on Linux).
+    This wipes the reader's pairing and any fingerprints saved on it.
 - **Pointer drifts with no finger:** raise `--thresh`.
 - **Jerky or misses moves:** lower `--psr` a little (like `5.5`).
-- **Stops after sleep:** `sudo systemctl restart fp-trackpad`.
+- **Stops after sleep:** restart it (`sudo systemctl restart fp-trackpad` on Linux).
 
 ## Uninstall
+
+Linux:
 
 ```sh
 ./install.sh --uninstall
 sudo systemctl enable --now python3-validity open-fprintd   # fingerprint login back
 ```
+
+Windows:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/seros-cimenstein/fp-trackpad/main/install.ps1))) -Uninstall
+```
+
+To give the reader back to Windows Hello: Device Manager > the fingerprint
+reader > Uninstall device, tick "delete the driver", then Action > Scan for
+hardware changes.
 
 ## License
 
