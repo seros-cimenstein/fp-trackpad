@@ -1,0 +1,12 @@
+[Unit]
+Description=Fingerprint reader as a trackpad
+# The reader can only be used by one program at a time.
+Conflicts=python3-validity.service open-fprintd.service
+
+[Service]
+ExecStart=/usr/local/bin/fp-trackpad
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

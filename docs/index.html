@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fp-trackpad: your ThinkPad fingerprint reader as a trackpad</title>
+<meta name="description" content="Slide a finger over the ThinkPad fingerprint reader to move the pointer. Tap to click.">
+<style>
+  :root {
+    --bg: #fafaf7; --fg: #1d1f24; --muted: #5d6470; --line: #e2e2dc;
+    --code: #f0efe9; --accent: #c8102e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15171b; --fg: #e8eaee; --muted: #9aa1ad; --line: #2a2e35; --code: #1f2228; --accent: #ff4d5e; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 20px 80px; }
+  header { text-align: center; margin-bottom: 40px; }
+  .reader {
+    width: 74px; height: 74px; margin: 0 auto 22px; border-radius: 16px;
+    background: #23262c; position: relative; box-shadow: 0 0 0 4px var(--line);
+  }
+  .reader::before {
+    content: ""; position: absolute; inset: 14px; border-radius: 50%;
+    background: repeating-radial-gradient(circle at 50% 60%, #8a9099 0 2px, transparent 2px 5px);
+    opacity: .75;
+  }
+  .reader::after {
+    content: ""; position: absolute; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); top: 50%; left: 50%; transform: translate(-50%, -50%);
+    animation: slide 3.2s ease-in-out infinite;
+  }
+  @keyframes slide {
+    0%, 100% { transform: translate(-260%, -50%); }
+    50% { transform: translate(160%, -50%); }
+  }
+  @media (prefers-reduced-motion: reduce) { .reader::after { animation: none; } }
+  h1 { font-size: 2.3rem; margin: 0; letter-spacing: -0.02em; }
+  .tag { color: var(--muted); font-size: 1.15rem; margin: 6px 0 22px; }
+  .btn {
+    display: inline-block; padding: 10px 20px; border-radius: 999px;
+    background: var(--fg); color: var(--bg); text-decoration: none; font-weight: 600;
+  }
+  h2 { font-size: 1.3rem; margin: 44px 0 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+  h3 { font-size: 1rem; margin: 22px 0 6px; }
+  p, li { margin: 6px 0; }
+  ul { padding-left: 20px; }
+  code { font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: .9em; }
+  :not(pre) > code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+  pre {
+    background: var(--code); padding: 12px 14px; border-radius: 8px;
+    overflow-x: auto; margin: 8px 0; line-height: 1.45;
+  }
+  .gestures { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 0; list-style: none; }
+  .gestures li { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0; }
+  .gestures b { display: block; }
+  .gestures span { color: var(--muted); font-size: .95rem; }
+  .note { color: var(--muted); font-size: .95rem; }
+  a { color: var(--accent); }
+  footer { margin-top: 56px; color: var(--muted); font-size: .9rem; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="reader" aria-hidden="true"></div>
+    <h1>fp-trackpad</h1>
+    <p class="tag">Use the fingerprint reader on a ThinkPad as a tiny trackpad.</p>
+    <a class="btn" href="https://github.com/seros-cimenstein/fp-trackpad">Code on GitHub</a>
+  </header>
+
+  <p>Slide a finger over the reader and the pointer moves. Tap to click.
+  It is one small Python script that runs on Linux.</p>
+
+  <ul class="gestures">
+    <li><b>Move</b><span>slide across the reader</span></li>
+    <li><b>Click</b><span>a short tap</span></li>
+    <li><b>Drag</b><span>tap, then touch and hold</span></li>
+    <li><b>Double click</b><span>two quick taps</span></li>
+  </ul>
+
+  <h2>Does it work on my laptop?</h2>
+  <p>Run <code>lsusb</code> and look for one of these IDs:
+  <code>06cb:009a</code>, <code>138a:0097</code>, <code>138a:009d</code>, <code>138a:0090</code>.
+  These are the readers <a href="https://github.com/uunicorn/python-validity">python-validity</a> supports.</p>
+  <p class="note">Tested on a ThinkPad T480 (<code>06cb:009a</code>) running Arch.
+  The others use the same driver but have not been tried.</p>
+
+  <h2>Install</h2>
+
+  <h3>1. Get the driver and two Python packages</h3>
+  <p>Arch</p>
+  <pre><code>yay -S python-validity python-evdev python-numpy</code></pre>
+  <p>Ubuntu / Debian</p>
+  <pre><code>sudo add-apt-repository ppa:uunicorn/open-fprintd
+sudo apt install python3-validity python3-evdev python3-numpy</code></pre>
+  <p>Fedora</p>
+  <pre><code>sudo dnf copr enable sneexy/python-validity
+sudo dnf install python3-validity python3-evdev python3-numpy</code></pre>
+
+  <h3>2. Free the reader</h3>
+  <p>Only one program can use the reader at a time, so stop the fingerprint login service.
+  This turns off fingerprint login while the trackpad runs.</p>
+  <pre><code>sudo systemctl disable --now python3-validity open-fprintd</code></pre>
+
+  <h3>3. Install fp-trackpad</h3>
+  <pre><code>git clone https://github.com/seros-cimenstein/fp-trackpad.git
+cd fp-trackpad
+./install.sh</code></pre>
+
+  <h3>4. Try it</h3>
+  <pre><code>sudo fp-trackpad</code></pre>
+  <p>Keep your finger off the reader for the first second while it learns what
+  "empty" looks like. Ctrl+C stops it.</p>
+
+  <h3>Start it at every boot (optional)</h3>
+  <pre><code>./install.sh --service</code></pre>
+
+  <h2>Tuning</h2>
+  <p><code>fp-trackpad --help</code> lists every setting with its default.</p>
+  <ul>
+    <li><code>--sens 3</code> faster pointer</li>
+    <li><code>--rotate 0|90|180|270</code> if up feels like left</li>
+    <li><code>--no-invert-x</code>, <code>--invert-y</code> if a direction is backwards</li>
+    <li><code>--thresh 12</code> if it moves on its own</li>
+    <li><code>--no-tap</code> turn off tap to click</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <ol>
+    <li>The reader takes small pictures of your fingerprint, many per second.</li>
+    <li>Each picture is compared with the one before. The ridges shifted a little:
+    that shift is how far the finger moved.</li>
+    <li>Unsure matches are dropped, so the pointer does not jump.</li>
+    <li>The move goes to a virtual mouse through <code>/dev/uinput</code>.</li>
+    <li>Short touches that barely moved count as taps.</li>
+  </ol>
+
+  <h2>Uninstall</h2>
+  <pre><code>./install.sh --uninstall
+sudo systemctl enable --now python3-validity open-fprintd</code></pre>
+
+  <footer>MIT license · <a href="https://github.com/seros-cimenstein/fp-trackpad">github.com/seros-cimenstein/fp-trackpad</a></footer>
+</main>
+</body>
+</html>
